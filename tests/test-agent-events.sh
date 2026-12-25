@@ -111,20 +111,12 @@ sleep 0.3 # let the ^C echo and prompt redraw settle before timing silence
 wait_opt "$agent_pane" 1 6000 'silence -> ready'
 pass "silent-again pane flipped ready in ${ELAPSED}ms"
 
-# 4. A pending background task holds busy through a silence window; once
+# 4–5. A pending background task holds busy through a silence window; once
 # the lifecycle hook clears the hold, the already-silent pane becomes ready.
 T set-option -p -t "$agent_pane" @agent_pending 1
 T set-option -p -t "$agent_pane" @agent_ready 0
 T set-option -p -t "$agent_pane" @agent_state_ts "$(date +%s)"
-sleep 5 # exceeds HOOK_GRACE and READY_AGE, including subscription delivery
-v="$(T display -p -t "$agent_pane" '#{@agent_ready}' 2>/dev/null)"
-[ "$v" = 0 ] || fail "pending hold ignored: @agent_ready=$v after silence"
-pass "pending pane stayed busy through silence"
-T set-option -p -t "$agent_pane" -u @agent_pending
-wait_opt "$agent_pane" 1 3000 'cleared pending -> ready'
-pass "pane flipped ready after pending hold cleared"
-
-# 5. Non-agent pane streaming is ignored.
+# Check that output on an untagged pane is ignored during the same hold.
 send_keys -t "$plain_pane" 'for i in 1 2 3 4 5 6 7 8 9 10; do echo plain-noise; sleep 0.05; done' Enter
 sleep 1.5
 v="$(T display -p -t "$plain_pane" '#{@agent_ready}' 2>/dev/null)"
@@ -133,6 +125,14 @@ if [ -z "$v" ]; then
 else
   fail "non-agent pane got @agent_ready=$v"
 fi
+
+sleep 3.5 # five seconds total, past HOOK_GRACE and READY_AGE
+v="$(T display -p -t "$agent_pane" '#{@agent_ready}' 2>/dev/null)"
+[ "$v" = 0 ] || fail "pending hold ignored: @agent_ready=$v after silence"
+pass "pending pane stayed busy through silence"
+T set-option -p -t "$agent_pane" -u @agent_pending
+wait_opt "$agent_pane" 1 3000 'cleared pending -> ready'
+pass "pane flipped ready after pending hold cleared"
 
 # 6. A fresh hook stamp wins over output events for HOOK_GRACE seconds.
 T set-option -p -t "$agent_pane" @agent_state_ts "$(date +%s)"
@@ -168,6 +168,9 @@ else
   fail "untagged pane got @agent_ready=$v"
 fi
 
+# Track the second pane again so each progress marker can use its own pane.
+T set-option -p -t "$plain_pane" @agent_icon '⬢'
+
 # 9. A ready spell (>= INPUT_MIN_READY) followed by output counts one
 # user input; a brief mid-turn ready blip does not.
 wait_opt "$agent_pane" 1 8000 'pre-input settle -> ready'
@@ -199,29 +202,22 @@ wait_opt "$agent_pane" 1 6000 'blip turn end -> ready'
 # 10. Agent-owned progress lines pin a pane busy through silence. A long
 # thinking spell or background command emits no output, so the silence
 # heuristic alone calls the pane ready in the middle of a turn.
+wait_opt "$plain_pane" 1 6000 'second pane ready before marker'
 send_keys -t "$agent_pane" 'clear; printf "Working (12s · esc to interrupt)\n"' Enter
+send_keys -t "$plain_pane" 'clear; printf "Waiting for background terminal (12s · esc to interrupt) · 1 background terminal running\n"' Enter
 wait_opt "$agent_pane" 0 3000 'marker output -> busy'
-sleep 4 # well past READY_AGE: silence alone would have flipped ready
-v="$(T display -p -t "$agent_pane" '#{@agent_ready}' 2>/dev/null)"
-[ "$v" = 0 ] || fail "working marker ignored: @agent_ready=$v after silence"
-pass "working marker held busy through silence"
+wait_opt "$plain_pane" 0 3000 'Codex background marker output -> busy'
+sleep 4 # both panes have been silent well past READY_AGE
+wait_opt "$agent_pane" 0 0 'working marker held busy through silence'
+wait_opt "$plain_pane" 0 0 'Codex background marker held busy through silence'
+pass "both markers held busy through silence"
 
-# Marker gone: the pane is a normal silent pane again.
 send_keys -t "$agent_pane" clear Enter
 wait_opt "$agent_pane" 1 6000 'marker cleared -> ready'
-pass "pane flipped ready once the marker cleared"
-
-# Codex uses a distinct line while a background terminal is still running.
-send_keys -t "$agent_pane" 'clear; printf "Waiting for background terminal (12s · esc to interrupt) · 1 background terminal running\n"' Enter
-wait_opt "$agent_pane" 0 3000 'Codex background marker output -> busy'
-sleep 4
-v="$(T display -p -t "$agent_pane" '#{@agent_ready}' 2>/dev/null)"
-[ "$v" = 0 ] || fail "Codex background marker ignored: @agent_ready=$v after silence"
-pass "Codex background marker held busy through silence"
-
-send_keys -t "$agent_pane" clear Enter
-wait_opt "$agent_pane" 1 6000 'Codex marker cleared -> ready'
-pass "pane flipped ready once the Codex marker cleared"
+wait_opt "$plain_pane" 0 0 'clearing one marker left the other busy'
+send_keys -t "$plain_pane" clear Enter
+wait_opt "$plain_pane" 1 6000 'Codex marker cleared -> ready'
+pass "each pane flipped ready once its own marker cleared"
 
 # 11. SIGTERM makes the listener leave its loop normally, so EXIT cleanup
 # takes the control-mode client with it (one was previously orphaned for 10h).
